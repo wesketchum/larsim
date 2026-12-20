@@ -114,7 +114,7 @@ int sim::PhotonHitConverter::channelOf(artg4tk::PhotonHit const& hit, geo::Cryos
   geo::OpDetGeo const& od = cryo.OpDet(ch);
   // distance outside the detector's box (0 if inside)
   double outside = 0.;
-  if (auto const* box = od.asBox()) {
+  if (auto const* box = dynamic_cast<TGeoBBox const*>(od.Shape())) {
     auto const loc = od.toLocalCoords(pos);
     double const dx = std::max(0., std::abs(loc.X()) - box->GetDX());
     double const dy = std::max(0., std::abs(loc.Y()) - box->GetDY());
