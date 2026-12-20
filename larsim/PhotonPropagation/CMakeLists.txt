@@ -146,6 +146,23 @@ cet_build_plugin(PhotonLibraryAnalyzer art::EDAnalyzer
   ROOT::Hist
 )
 
+cet_build_plugin(PhotonLibraryCounter art::EDAnalyzer
+  LIBRARIES PRIVATE
+  larcore::Geometry_Geometry_service
+  larcorealg::Geometry
+  lardataobj::Simulation
+  art_root_io::TFileService_service
+  art::Framework_Principal
+  art::Framework_Services_Registry
+  canvas::canvas
+  cetlib::cetlib
+  cetlib_except::cetlib_except
+  messagefacility::MF_MessageLogger
+  fhiclcpp::fhiclcpp
+  ROOT::Geom
+  ROOT::Tree
+)
+
 add_executable(test_fast_acos test_fast_acos.cc)
 target_link_libraries(test_fast_acos PRIVATE larsim::PhotonPropagation)
 
