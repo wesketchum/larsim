@@ -382,11 +382,11 @@ void sim::MergeSimSources::produce(art::Event& e)
         MergeUtility.MergeAuxDetHits(
           auxdethitCol, e.getProduct<aux_det_hits_t>(auxdethit_tag), i_source);
       }
+    }
 
-      if (fFillParticleAncestryMaps) {
-        auto const& input_pamCol = e.getProduct<sim::ParticleAncestryMap>(input_label);
-        MergeUtility.MergeParticleAncestryMaps(*pamCol, input_pamCol, i_source);
-      }
+    if (fFillParticleAncestryMaps) {
+      auto const& input_pamCol = e.getProduct<sim::ParticleAncestryMap>(input_label);
+      MergeUtility.MergeParticleAncestryMaps(*pamCol, input_pamCol, i_source);
     }
   }
 
