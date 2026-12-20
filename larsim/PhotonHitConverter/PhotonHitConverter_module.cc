@@ -20,12 +20,19 @@
 #include "larcore/CoreUtils/ServiceUtil.h"
 #include "larcore/Geometry/Geometry.h"
 #include "larcorealg/Geometry/BoxBoundedGeo.h"
+#include "larcorealg/Geometry/CryostatGeo.h"
 #include "larcorealg/Geometry/OpDetGeo.h"
 
 #include "lardataobj/Simulation/OpDetBacktrackerRecord.h"
 #include "lardataobj/Simulation/SimPhotons.h"
 
 #include "artg4tk/pluginDetectors/gdml/PhotonHit.hh"
+
+#include "CLHEP/Units/SystemOfUnits.h"
+#include "TGeoBBox.h"
+
+#include <algorithm>
+#include <cmath>
 
 #include <memory>
 #include <string>
@@ -47,15 +54,35 @@ public:
   PhotonHitConverter& operator=(PhotonHitConverter&&) = delete;
   // Required functions.
   void produce(art::Event& e) override;
+  void endJob() override;
 
 private:
   // Declare member data here.
   const bool fUseLitePhotons;
+  // If true, the optical detector of a hit is the one whose sensitive volume contains
+  // the hit position (artg4tk PhotonHit stores it); otherwise the hit's copy number.
+  const bool fOpDetFromPosition;
+  // Position mode: a hit farther than this (cm) outside the nearest detector's volume
+  // matches no detector and is dropped (counted, reported at end of job).
+  const double fOpDetMatchTolerance;
   size_t nOpChannels;
+
+  // position-mode diagnostics
+  unsigned long fNHits = 0;
+  unsigned long fNInside = 0;     // within 1e-3 cm of the detector box
+  unsigned long fNUnmatched = 0;  // farther than fOpDetMatchTolerance: dropped
+  unsigned long fNBadCopyNo = 0;  // copy-number mode: copy number >= number of detectors: dropped
+  double fMaxOutside = 0.;        // largest distance outside the box among matched hits (cm)
+
+  // channel of a hit, or -1 if it matches no detector
+  int channelOf(artg4tk::PhotonHit const& hit, geo::CryostatGeo const& cryo);
 };
 
 sim::PhotonHitConverter::PhotonHitConverter(fhicl::ParameterSet const& p)
-  : EDProducer{p}, fUseLitePhotons(p.get<bool>("UseLitePhotons")) // ,
+  : EDProducer{p}
+  , fUseLitePhotons(p.get<bool>("UseLitePhotons"))
+  , fOpDetFromPosition(p.get<bool>("OpDetFromPosition", false))
+  , fOpDetMatchTolerance(p.get<double>("OpDetMatchTolerance", 1.0)) // ,
 // More initializers here.
 {
   // Call appropriate produces<>() functions here.
@@ -69,10 +96,60 @@ sim::PhotonHitConverter::PhotonHitConverter(fhicl::ParameterSet const& p)
   }
 }
 
+int sim::PhotonHitConverter::channelOf(artg4tk::PhotonHit const& hit, geo::CryostatGeo const& cryo)
+{
+  ++fNHits;
+  if (!fOpDetFromPosition) {
+    int const id = hit.GetID();
+    if (id < 0 || static_cast<size_t>(id) >= nOpChannels) {
+      ++fNBadCopyNo;
+      return -1;
+    }
+    return id;
+  }
+  // PhotonHit positions are in Geant4 units (mm); geometry works in cm
+  geo::Point_t const pos{
+    hit.GetXpos() / CLHEP::cm, hit.GetYpos() / CLHEP::cm, hit.GetZpos() / CLHEP::cm};
+  unsigned int const ch = cryo.GetClosestOpDet(pos);
+  geo::OpDetGeo const& od = cryo.OpDet(ch);
+  // distance outside the detector's box (0 if inside)
+  double outside = 0.;
+  if (auto const* box = od.asBox()) {
+    auto const loc = od.toLocalCoords(pos);
+    double const dx = std::max(0., std::abs(loc.X()) - box->GetDX());
+    double const dy = std::max(0., std::abs(loc.Y()) - box->GetDY());
+    double const dz = std::max(0., std::abs(loc.Z()) - box->GetDZ());
+    outside = std::sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  if (outside > fOpDetMatchTolerance) {
+    ++fNUnmatched;
+    return -1;
+  }
+  if (outside < 1e-3)
+    ++fNInside;
+  else
+    fMaxOutside = std::max(fMaxOutside, outside);
+  return static_cast<int>(ch);
+}
+
+void sim::PhotonHitConverter::endJob()
+{
+  mf::LogInfo log("PhotonHitConverter");
+  log << "PhotonHitConverter summary: " << fNHits << " hits";
+  if (fOpDetFromPosition)
+    log << "; detector from position: " << fNInside << " inside the detector box, "
+        << (fNHits - fNInside - fNUnmatched) << " outside but within " << fOpDetMatchTolerance
+        << " cm (largest " << fMaxOutside << " cm), " << fNUnmatched << " matched no detector (dropped)";
+  else
+    log << "; detector from copy number: " << fNBadCopyNo
+        << " with a copy number beyond the number of detectors (dropped)";
+}
+
 void sim::PhotonHitConverter::produce(art::Event& e)
 {
   geo::GeometryCore const& geom = *(lar::providerFrom<geo::Geometry>());
   nOpChannels = geom.NOpDets();
+  geo::CryostatGeo const& cryo = geom.Cryostat();
 
   //SimPhotonsLite
   std::unique_ptr<std::vector<sim::SimPhotonsLite>> photLiteCol{
@@ -113,12 +190,14 @@ void sim::PhotonHitConverter::produce(art::Event& e)
       if (fUseLitePhotons) {
         if (photonHit.GetEdep() > 6.19 * CLHEP::eV) {
           auto time = static_cast<int>(photonHit.GetTime());
-          auto channel = static_cast<unsigned int>(photonHit.GetID());
+          int const channel = channelOf(photonHit, cryo);
+          if (channel < 0) continue;
           ++photonLiteCollection[channel].DetectedPhotons[time];
         }
         else {
           auto time = static_cast<int>(photonHit.GetTime());
-          auto channel = static_cast<unsigned int>(photonHit.GetID());
+          int const channel = channelOf(photonHit, cryo);
+          if (channel < 0) continue;
           ++photonLiteCollection_ref[channel].DetectedPhotons[time];
         }
       }
@@ -128,7 +207,8 @@ void sim::PhotonHitConverter::produce(art::Event& e)
         photon.Energy = photonHit.GetEdep();
         auto time = photonHit.GetTime();
         photon.Time = time;
-        auto channel = static_cast<unsigned int>(photonHit.GetID());
+        int const channel = channelOf(photonHit, cryo);
+        if (channel < 0) continue;
         if (photon.Energy > 6.19 * CLHEP::eV) {
           photonCollection[channel].insert(photonCollection[channel].end(), 1, photon);
         }
