@@ -26,6 +26,14 @@ cet_build_plugin(FileMuons art::EDProducer
   ROOT::RIO
 )
 
+cet_build_plugin(PointDepositSource art::EDProducer
+  LIBRARIES PRIVATE
+  lardataobj::Simulation
+  art::Framework_Principal
+  cetlib_except::cetlib_except
+  fhiclcpp::fhiclcpp
+)
+
 cet_build_plugin(OpticalVoxelSource art::EDProducer
   LIBRARIES PRIVATE
   art::Framework_Principal
