@@ -19,7 +19,11 @@
  *     M = RelativePeriods, s(d) its slot (its place within a period: the index of the detector
  *     of ReferencePeriod at the same place), S the number of slots; |p - k| > M: not stored.
  *   end table: the detectors with z < CellZ0 + (EndPeriods + M) Period (end-wall detectors
- *     included), numbered in order of (z, x, y).
+ *     included): detector d in period p with a slot gets p S + s(d), the same channel as in the
+ *     cell for p - k + M = p, so that a group of slots uses the same channels in both regions;
+ *     the others (end-wall detectors, detectors without a slot) get (EndPeriods + M) S onwards,
+ *     in order of (z, x, y). Groups of detectors should be closed under the rotation (a slot
+ *     together with its partner slot), otherwise a group needs the partners' channels too.
  *   For a rotated location, detector d is replaced by its rotation partner (the detector at
  *   its rotated position).
  * With OpDetList, only the listed detectors are mapped; the library channels they can use, in
@@ -172,9 +176,15 @@ namespace phot {
       return std::make_tuple(r1(fPos[a].Z()), r1(fPos[a].X()), r1(fPos[a].Y())) <
              std::make_tuple(r1(fPos[b].Z()), r1(fPos[b].X()), r1(fPos[b].Y()));
     });
+    // numbered like the cell where possible (period p, slot s -> p S + s), so that a group of
+    // slots uses the same library channels in the cell and in the end table; the others (end-wall
+    // detectors, detectors without a slot) follow, in order of (z, x, y)
     std::vector<int> endIndex(fNOpDets, -1);
-    for (size_t i = 0; i < endDets.size(); ++i)
-      endIndex[endDets[i]] = i;
+    int nextExtra = (fEndPeriods + fM) * S;
+    for (int d : endDets) {
+      int const pd = periodOf(fPos[d].Z());
+      endIndex[d] = (pd >= 0 && slot[d] >= 0) ? pd * S + slot[d] : nextExtra++;
+    }
 
     // file channel of each (physical) detector, per table
     fTables.resize(2 * (fMaxPeriod + 2));
