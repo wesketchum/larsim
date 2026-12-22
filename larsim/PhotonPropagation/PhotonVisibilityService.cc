@@ -183,7 +183,8 @@ namespace phot {
                                      fStoreReflected,
                                      fStoreReflT0,
                                      fParPropTime_npar,
-                                     fParPropTime_MaxRange);
+                                     fParPropTime_MaxRange,
+                                     fMapping->libraryChannelsNeeded());
 
             // if the library does not have metadata, we supply some;
             // otherwise we check that it's compatible with the configured one

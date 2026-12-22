@@ -1,0 +1,269 @@
+/**
+ * @file   PhotonMappingFoldedTransformations_tool.cc
+ * @brief  Photon library mapping for a detector made of identical periods along z (the DUNE
+ *         vertical-drift far detector): a "folded" library holds one interior cell (one period)
+ *         and one end table (the first periods and the liquid beyond the end wall), and the
+ *         other end is read through a 180 degree rotation about the x axis.
+ *
+ * Library space (the space of the photon library's voxel grid; x as the detector):
+ *   z_lib in [LibraryZMin, LibraryZMin + Period): the interior cell
+ *   z_lib in [LibraryZMin + Period, LibraryZMin + (1 + EndPeriods) Period): the end periods
+ *   z_lib in [LibraryZMin + (1 + EndPeriods) Period, ... + (CellZ0 - EndShellZMin)): the end shell
+ * A location beyond the middle of the detector (z > RotationZ / 2) is first rotated:
+ * (x, y, z) -> (x, -y, RotationZ - z). Then a location in period k (k = floor((z - CellZ0) /
+ * Period)) with k >= EndPeriods maps to the cell by translation, a location in periods 0 to
+ * EndPeriods - 1 to the end periods, a location with z < CellZ0 to the end shell.
+ *
+ * Library channels (relative detectors):
+ *   cell: detector d in period p, seen from a source in period k, gets (p - k + M) S + s(d),
+ *     M = RelativePeriods, s(d) its slot (its place within a period: the index of the detector
+ *     of ReferencePeriod at the same place), S the number of slots; |p - k| > M: not stored.
+ *   end table: the detectors with z < CellZ0 + (EndPeriods + M) Period (end-wall detectors
+ *     included), numbered in order of (z, x, y).
+ *   For a rotated location, detector d is replaced by its rotation partner (the detector at
+ *   its rotated position).
+ * With OpDetList, only the listed detectors are mapped; the library channels they can use, in
+ * any region, are numbered compactly and returned by libraryChannelsNeeded(), so that the
+ * library reads only those.
+ *
+ * Configuration (all lengths in cm):
+ *   Period, CellZ0, RotationZ, EndPeriods, EndShellZMin, LibraryZMin, RelativePeriods,
+ *   ReferencePeriod, MatchTolerance (default 0.8), OpDetList (default: all).
+ */
+
+#include "larcore/CoreUtils/ServiceUtil.h"
+#include "larcore/Geometry/Geometry.h"
+#include "larcorealg/Geometry/CryostatGeo.h"
+#include "larcorealg/Geometry/GeometryCore.h"
+#include "larcorealg/Geometry/OpDetGeo.h"
+#include "larsim/PhotonPropagation/LibraryMappingTools/IPhotonMappingTransformations.h"
+
+#include "art/Utilities/ToolMacros.h"
+#include "canvas/Utilities/Exception.h"
+#include "fhiclcpp/ParameterSet.h"
+#include "messagefacility/MessageLogger/MessageLogger.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <numeric>
+#include <set>
+#include <tuple>
+#include <vector>
+
+namespace phot {
+
+  class PhotonMappingFoldedTransformations : public IPhotonMappingTransformations {
+  public:
+    explicit PhotonMappingFoldedTransformations(fhicl::ParameterSet const& p);
+
+    geo::Point_t detectorToLibrary(geo::Point_t const& location) const override;
+    LibraryIndex_t opDetToLibraryIndex(geo::Point_t const& location,
+                                       OpDetID_t opDetID) const override
+    {
+      auto const& m = opDetsToLibraryIndices(location);
+      return (opDetID >= 0 && size_t(opDetID) < m.size()) ? m[opDetID] : InvalidLibraryIndex;
+    }
+    OpDetID_t libraryIndexToOpDet(geo::Point_t const& location,
+                                  LibraryIndex_t libIndex) const override
+    {
+      auto const& m = libraryIndicesToOpDets(location);
+      return (libIndex >= 0 && size_t(libIndex) < m.size()) ? m[libIndex] : InvalidOpDetID;
+    }
+    OpDetToLibraryIndexMap const& opDetsToLibraryIndices(
+      geo::Point_t const& location) const override
+    {
+      return fTables[tableOf(location)].toLib;
+    }
+    std::size_t opDetMappingSize() const override { return fNOpDets; }
+    LibraryIndexToOpDetMap const& libraryIndicesToOpDets(
+      geo::Point_t const& location) const override
+    {
+      return fTables[tableOf(location)].toOpDet;
+    }
+    std::size_t libraryMappingSize(geo::Point_t const&) const override { return fNeeded.size(); }
+    std::vector<LibraryIndex_t> libraryChannelsNeeded() const override { return fNeeded; }
+
+  private:
+    struct Table {
+      std::vector<int> fileChannel; // per detector: channel in the library file, or -1
+      OpDetToLibraryIndexMap toLib; // per detector: compact library index
+      LibraryIndexToOpDetMap toOpDet;
+    };
+
+    double fPeriod, fCellZ0, fRotationZ, fEndShellZMin, fLibraryZMin, fTolerance;
+    int fEndPeriods, fM, fRefPeriod;
+    size_t fNOpDets = 0;
+    int fMaxPeriod = 0;
+    std::vector<geo::Point_t> fPos;
+    std::vector<int> fPartner; // rotation partner of each detector
+    std::vector<LibraryIndex_t> fNeeded;
+    // tables: index = rotated * (fMaxPeriod + 2) + (k + 1), k = -1 for end periods and shell
+    std::vector<Table> fTables;
+
+    int periodOf(double z) const { return static_cast<int>(std::floor((z - fCellZ0) / fPeriod)); }
+    bool rotated(geo::Point_t const& p) const { return p.Z() > fRotationZ / 2; }
+    geo::Point_t rotate(geo::Point_t const& p) const { return {p.X(), -p.Y(), fRotationZ - p.Z()}; }
+    int findDetector(geo::Point_t const& p) const;
+    size_t tableIndex(bool rot, int k) const { return (rot ? 1 : 0) * (fMaxPeriod + 2) + (k + 1); }
+    size_t tableOf(geo::Point_t const& location) const;
+  };
+
+  //----------------------------------------------------------------------------
+  PhotonMappingFoldedTransformations::PhotonMappingFoldedTransformations(
+    fhicl::ParameterSet const& p)
+    : fPeriod(p.get<double>("Period"))
+    , fCellZ0(p.get<double>("CellZ0"))
+    , fRotationZ(p.get<double>("RotationZ"))
+    , fEndShellZMin(p.get<double>("EndShellZMin"))
+    , fLibraryZMin(p.get<double>("LibraryZMin", 0.))
+    , fTolerance(p.get<double>("MatchTolerance", 0.8))
+    , fEndPeriods(p.get<int>("EndPeriods"))
+    , fM(p.get<int>("RelativePeriods"))
+    , fRefPeriod(p.get<int>("ReferencePeriod"))
+  {
+    auto const& cryo = lar::providerFrom<geo::Geometry>()->Cryostat();
+    fNOpDets = cryo.NOpDet();
+    for (size_t d = 0; d < fNOpDets; ++d)
+      fPos.push_back(cryo.OpDet(d).GetCenter());
+    fMaxPeriod = periodOf(fRotationZ / 2) + 1;
+
+    // rotation partners
+    for (size_t d = 0; d < fNOpDets; ++d) {
+      int const q = findDetector(rotate(fPos[d]));
+      if (q < 0)
+        throw art::Exception(art::errors::Configuration)
+          << "PhotonMappingFoldedTransformations: optical detector " << d << " at " << fPos[d]
+          << " has no detector at its rotated position.\n";
+      fPartner.push_back(q);
+    }
+
+    // slots: the detectors of the reference period
+    std::vector<int> ref;
+    for (size_t d = 0; d < fNOpDets; ++d)
+      if (periodOf(fPos[d].Z()) == fRefPeriod) ref.push_back(d);
+    std::sort(ref.begin(), ref.end(), [&](int a, int b) {
+      return std::make_tuple(fPos[a].X(), fPos[a].Y(), fPos[a].Z()) <
+             std::make_tuple(fPos[b].X(), fPos[b].Y(), fPos[b].Z());
+    });
+    int const S = ref.size();
+    std::vector<int> slot(fNOpDets, -1);
+    for (size_t d = 0; d < fNOpDets; ++d) {
+      int const pd = periodOf(fPos[d].Z());
+      if (pd < 0) continue;
+      geo::Point_t const q{fPos[d].X(), fPos[d].Y(), fPos[d].Z() - (pd - fRefPeriod) * fPeriod};
+      for (int s = 0; s < S; ++s)
+        if ((fPos[ref[s]] - q).R() < fTolerance) {
+          slot[d] = s;
+          break;
+        }
+    }
+    // end table detectors
+    std::vector<int> endDets;
+    for (size_t d = 0; d < fNOpDets; ++d)
+      if (fPos[d].Z() < fCellZ0 + (fEndPeriods + fM) * fPeriod) endDets.push_back(d);
+    std::sort(endDets.begin(), endDets.end(), [&](int a, int b) {
+      return std::make_tuple(fPos[a].Z(), fPos[a].X(), fPos[a].Y()) <
+             std::make_tuple(fPos[b].Z(), fPos[b].X(), fPos[b].Y());
+    });
+    std::vector<int> endIndex(fNOpDets, -1);
+    for (size_t i = 0; i < endDets.size(); ++i)
+      endIndex[endDets[i]] = i;
+
+    // file channel of each (physical) detector, per table
+    fTables.resize(2 * (fMaxPeriod + 2));
+    for (int rot = 0; rot < 2; ++rot) {
+      for (int k = -1; k <= fMaxPeriod; ++k) {
+        if (k >= 0 && k < fEndPeriods) continue; // end periods use the k = -1 table
+        Table& t = fTables[tableIndex(rot, k)];
+        t.fileChannel.assign(fNOpDets, -1);
+        for (size_t d = 0; d < fNOpDets; ++d) {
+          int const dd = rot ? fPartner[d] : d; // the detector seen in the unrotated frame
+          if (k < 0)
+            t.fileChannel[d] = endIndex[dd];
+          else if (slot[dd] >= 0) {
+            int const m = periodOf(fPos[dd].Z()) - k;
+            if (std::abs(m) <= fM) t.fileChannel[d] = (m + fM) * S + slot[dd];
+          }
+        }
+      }
+    }
+    for (int rot = 0; rot < 2; ++rot)
+      for (int k = 0; k < fEndPeriods; ++k)
+        fTables[tableIndex(rot, k)] = fTables[tableIndex(rot, -1)];
+
+    // group: the library channels the listed detectors can use, numbered compactly
+    auto const list = p.get<std::vector<unsigned int>>("OpDetList", {});
+    std::vector<bool> inGroup(fNOpDets, list.empty());
+    for (unsigned int d : list) {
+      if (d >= fNOpDets || inGroup[d])
+        throw art::Exception(art::errors::Configuration)
+          << "PhotonMappingFoldedTransformations: OpDetList detector " << d
+          << " is out of range or appears twice.\n";
+      inGroup[d] = true;
+    }
+    std::set<int> needed;
+    for (auto const& t : fTables)
+      for (size_t d = 0; d < fNOpDets; ++d)
+        if (inGroup[d] && t.fileChannel[d] >= 0) needed.insert(t.fileChannel[d]);
+    fNeeded.assign(needed.begin(), needed.end());
+    std::map<int, int> compact;
+    for (size_t i = 0; i < fNeeded.size(); ++i)
+      compact[fNeeded[i]] = i;
+    for (auto& t : fTables) {
+      t.toLib.assign(fNOpDets, InvalidLibraryIndex);
+      t.toOpDet.assign(fNeeded.size(), InvalidOpDetID);
+      for (size_t d = 0; d < fNOpDets; ++d) {
+        if (!inGroup[d] || t.fileChannel[d] < 0) continue;
+        int const c = compact.at(t.fileChannel[d]);
+        t.toLib[d] = c;
+        t.toOpDet[c] = d;
+      }
+    }
+
+    int nSlotted = std::count_if(slot.begin(), slot.end(), [](int s) { return s >= 0; });
+    mf::LogInfo("PhotonMappingFoldedTransformations")
+      << fNOpDets << " optical detectors, " << S << " slots per period (" << nSlotted
+      << " detectors in periods with a slot), " << endDets.size()
+      << " end-table detectors; " << (list.empty() ? fNOpDets : list.size())
+      << " detectors mapped, using " << fNeeded.size() << " library channels";
+  }
+
+  //----------------------------------------------------------------------------
+  int PhotonMappingFoldedTransformations::findDetector(geo::Point_t const& p) const
+  {
+    for (size_t d = 0; d < fNOpDets; ++d)
+      if ((fPos[d] - p).R() < fTolerance) return d;
+    return -1;
+  }
+
+  //----------------------------------------------------------------------------
+  size_t PhotonMappingFoldedTransformations::tableOf(geo::Point_t const& location) const
+  {
+    bool const rot = rotated(location);
+    double const z = rot ? fRotationZ - location.Z() : location.Z();
+    int k = periodOf(z);
+    if (k < fEndPeriods) k = -1;
+    if (k > fMaxPeriod) k = fMaxPeriod;
+    return tableIndex(rot, k);
+  }
+
+  //----------------------------------------------------------------------------
+  geo::Point_t PhotonMappingFoldedTransformations::detectorToLibrary(
+    geo::Point_t const& location) const
+  {
+    geo::Point_t const p = rotated(location) ? rotate(location) : location;
+    double const dz = p.Z() - fCellZ0;
+    double zlib;
+    if (dz < 0) // end shell
+      zlib = fLibraryZMin + (1 + fEndPeriods) * fPeriod + (p.Z() - fEndShellZMin);
+    else if (dz < fEndPeriods * fPeriod) // end periods
+      zlib = fLibraryZMin + fPeriod + dz;
+    else // interior cell, by translation
+      zlib = fLibraryZMin + (dz - std::floor(dz / fPeriod) * fPeriod);
+    return {p.X(), p.Y(), zlib};
+  }
+
+} // namespace phot
+
+DEFINE_ART_CLASS_TOOL(phot::PhotonMappingFoldedTransformations)

@@ -240,7 +240,8 @@ namespace phot {
                                           bool getReflected,
                                           bool getReflT0,
                                           size_t getTiming,
-                                          int maxRange)
+                                          int maxRange,
+                                          std::vector<int> const& channels)
   {
     mf::LogInfo("PhotonLibrary") << "Reading photon library from input file: "
                                  << LibraryFile.c_str() << std::endl;
@@ -288,7 +289,21 @@ namespace phot {
     if (getReflT0) tt->SetBranchAddress("ReflTfirst", &ReflTfirst);
 
     fNVoxels = NVoxels;
-    fNOpChannels = PhotonLibrary::ExtractNOpChannels(tt); // EXPENSIVE!!!
+    // with a channel list, compactIdx[file channel] = library channel (-1: not read)
+    std::vector<int> compactIdx;
+    if (channels.empty())
+      fNOpChannels = PhotonLibrary::ExtractNOpChannels(tt); // EXPENSIVE!!!
+    else {
+      fNOpChannels = channels.size();
+      compactIdx.assign(*std::max_element(channels.begin(), channels.end()) + 1, -1);
+      for (size_t i = 0; i < channels.size(); ++i) {
+        if ((channels[i] < 0) || (compactIdx[channels[i]] >= 0))
+          throw cet::exception("PhotonLibrary")
+            << "Channel list for " << LibraryFile << ": channel " << channels[i]
+            << " is negative or appears twice.\n";
+        compactIdx[channels[i]] = static_cast<int>(i);
+      }
+    }
 
     fTimingParNParameters = getTiming;
     fTimingMaxRange = maxRange;
@@ -314,9 +329,37 @@ namespace phot {
 
     size_t NEntries = tt->GetEntries();
 
-    for (size_t i = 0; i != NEntries; ++i) {
+    // entry ranges to read: all, or those of the listed channels if the file has an index
+    std::vector<std::pair<Long64_t, Long64_t>> ranges{{0, Long64_t(NEntries)}};
+    TTree* chIndex = channels.empty() ? nullptr :
+                                      dynamic_cast<TTree*>(pSrcDir->Get("PhotonLibraryChannelIndex"));
+    if (chIndex) {
+      ranges.clear();
+      Int_t ch;
+      Long64_t first, n;
+      chIndex->SetBranchAddress("OpChannel", &ch);
+      chIndex->SetBranchAddress("FirstEntry", &first);
+      chIndex->SetBranchAddress("NEntries", &n);
+      for (Long64_t k = 0; k < chIndex->GetEntries(); ++k) {
+        chIndex->GetEntry(k);
+        if ((ch >= 0) && (size_t(ch) < compactIdx.size()) && (compactIdx[ch] >= 0) && (n > 0))
+          ranges.emplace_back(first, first + n);
+      }
+      std::sort(ranges.begin(), ranges.end());
+    }
+    size_t nRead = 0;
+
+    for (auto const& [firstEntry, endEntry] : ranges)
+    for (Long64_t i = firstEntry; i != endEntry; ++i) {
 
       tt->GetEntry(i);
+      ++nRead;
+      if (!channels.empty()) {
+        if ((OpChannel < 0) || (size_t(OpChannel) >= compactIdx.size()) ||
+            (compactIdx[OpChannel] < 0))
+          continue;
+        OpChannel = compactIdx[OpChannel];
+      }
 
       if ((Voxel < 0) || (size_t(Voxel) >= fNVoxels) || (OpChannel < 0) ||
           (size_t(OpChannel) >= fNOpChannels)) {
@@ -351,6 +394,10 @@ namespace phot {
         log << " (no voxel geometry included)";
       log << "; " << fNFilledVoxels << " voxels filled, " << (allocated / 1048576)
           << " MiB allocated";
+      if (!channels.empty())
+        log << "; " << channels.size() << " channels selected"
+            << (chIndex ? " through the channel index" : "") << ", " << nRead << " of " << NEntries
+            << " entries read";
     }
 
     try {

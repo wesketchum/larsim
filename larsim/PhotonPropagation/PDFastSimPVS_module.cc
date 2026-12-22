@@ -23,6 +23,17 @@
 //  - add 'sim::OpDetBacktrackerRecord' to event
 // Aug. 19 by Mu Wei
 // Restructured Nov. 21 by P. Green
+//
+// Options (both off by default, which is the behaviour before they existed):
+//  - TimeFromLibrary: the transport time of each detected photon is the straight-line time
+//    from the deposit to the nearest point of the detector's box at LibraryGroupVelocity
+//    (cm/ns), plus a delay drawn from a log-normal with the library entry's two timing
+//    parameters (mean and rms of log(delay / ns), PhotonVisibilityService::GetTimingPar);
+//    entries without parameters get the straight-line time only. Needs a library with timing
+//    parameters (ParametrisedTimePropagation: true, ParametrisedTimePropagationNParameters: 2);
+//    not together with IncludePropTime, and not for reflected light.
+//  - OpDetList: only these optical detectors are simulated and stored (the collections hold
+//    one entry per listed detector).
 ////////////////////////////////////////////////////////////////////////
 
 // LArSoft libraries
@@ -34,6 +45,10 @@
 #include "larsim/PhotonPropagation/PropagationTimeModel.h"
 #include "larsim/PhotonPropagation/ScintTimeTools/ScintTime.h"
 #include "larsim/Simulation/LArG4Parameters.h"
+#include "larcore/CoreUtils/ServiceUtil.h"
+#include "larcore/Geometry/Geometry.h"
+#include "larcorealg/Geometry/CryostatGeo.h"
+#include "larcorealg/Geometry/OpDetGeo.h"
 
 #include "nurandom/RandomUtils/NuRandomService.h"
 
@@ -49,9 +64,13 @@
 #include "fhiclcpp/ParameterSet.h"
 #include "messagefacility/MessageLogger/MessageLogger.h"
 
+#include "CLHEP/Random/RandGaussQ.h"
 #include "CLHEP/Random/RandPoissonQ.h"
+#include "TGeoBBox.h"
 #include "CLHEP/Units/SystemOfUnits.h"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <utility>
@@ -81,6 +100,19 @@ namespace phot {
     CLHEP::HepRandomEngine& fScintTimeEngine;
     std::unique_ptr<ScintTime> fScintTime; // Tool to retrive timing of scintillation
     std::unique_ptr<PropagationTimeModel> fPropTimeModel;
+
+    // TimeFromLibrary
+    const bool fTimeFromLibrary;
+    const double fLibraryGroupVelocity; // cm/ns
+    std::unique_ptr<CLHEP::RandGaussQ> fRandGauss;
+    std::vector<geo::OpDetGeo const*> fOpDets;
+    double distanceToOpDet(geo::Point_t const& p, unsigned int channel) const;
+
+    // OpDetList
+    std::vector<bool> fInGroup;
+    bool fHasList = false;
+    template <typename Coll, typename ChannelOf>
+    void keepGroup(Coll& coll, ChannelOf channelOf) const;
   };
 
   //......................................................................
@@ -109,7 +141,39 @@ namespace phot {
         pset,
         "SeedScintTime"))
     , fScintTime{art::make_tool<phot::ScintTime>(pset.get<fhicl::ParameterSet>("ScintTimeTool"))}
+    , fTimeFromLibrary(pset.get<bool>("TimeFromLibrary", false))
+    , fLibraryGroupVelocity(pset.get<double>("LibraryGroupVelocity", 13.0))
   {
+    if (fTimeFromLibrary) {
+      if (fIncludePropTime)
+        throw art::Exception(art::errors::Configuration)
+          << "TimeFromLibrary and IncludePropTime cannot be both true.\n";
+      if (!fPVS->IncludeParPropTime() || fPVS->ParPropTimeNpar() < 2)
+        throw art::Exception(art::errors::Configuration)
+          << "TimeFromLibrary needs a photon library with timing parameters "
+             "(PhotonVisibilityService ParametrisedTimePropagation: true, "
+             "ParametrisedTimePropagationNParameters: 2).\n";
+      if (fStoreReflected)
+        throw art::Exception(art::errors::Configuration)
+          << "TimeFromLibrary is not available for reflected light.\n";
+      if (fLibraryGroupVelocity <= 0.)
+        throw art::Exception(art::errors::Configuration)
+          << "LibraryGroupVelocity must be positive.\n";
+      fRandGauss = std::make_unique<CLHEP::RandGaussQ>(fPhotonEngine);
+      auto const& cryo = lar::providerFrom<geo::Geometry>()->Cryostat();
+      for (unsigned int i = 0; i < fNOpChannels; ++i)
+        fOpDets.push_back(&cryo.OpDet(i));
+    }
+    auto const list = pset.get<std::vector<unsigned int>>("OpDetList", {});
+    fHasList = !list.empty();
+    fInGroup.assign(fNOpChannels, !fHasList);
+    for (unsigned int d : list) {
+      if (d >= fNOpChannels || fInGroup[d])
+        throw art::Exception(art::errors::Configuration)
+          << "OpDetList: detector " << d << " is out of range or appears twice.\n";
+      fInGroup[d] = true;
+    }
+
     mf::LogInfo("PDFastSimPVS") << "Initializing PDFastSimPVS." << std::endl;
     fhicl::ParameterSet VUVTimingParams;
     fhicl::ParameterSet VISTimingParams;
@@ -216,6 +280,9 @@ namespace phot {
           mf::LogWarning("PDFastSimPVS") << "Fail to get visibilities for reflected photons.";
       }
 
+      MappedParams_t TimingPars;
+      if (fTimeFromLibrary) TimingPars = fPVS->GetTimingPar(prt);
+
       if (!Visibilities) {
         //throw cet::exception("PDFastSimPVS")
         mf::LogWarning("PDFastSimPVS")
@@ -235,6 +302,7 @@ namespace phot {
       size_t DoReflected = (fStoreReflected) ? 1 : 0;
       for (size_t Reflected = 0; Reflected <= DoReflected; ++Reflected) {
         for (unsigned int channel = 0; channel < fNOpChannels; ++channel) {
+          if (!fInGroup[channel]) continue;
 
           double visibleFraction = (Reflected) ? Visibilities_Ref[channel] : Visibilities[channel];
           if (visibleFraction < 1e-9) continue; // voxel is not visible at this optical channel
@@ -254,6 +322,14 @@ namespace phot {
             transport_time.resize(ndetected_fast + ndetected_slow);
             fPropTimeModel->propagationTime(transport_time, ScintPoint, channel, Reflected);
           }
+          else if (fTimeFromLibrary) {
+            transport_time.resize(ndetected_fast + ndetected_slow);
+            double const tgeo = distanceToOpDet(ScintPoint, channel) / fLibraryGroupVelocity;
+            auto const& par = TimingPars[channel];
+            for (double& t : transport_time)
+              t = (par.size() >= 2) ? tgeo + std::exp(par[0] + par[1] * fRandGauss->fire()) :
+                                      tgeo;
+          }
 
           // SimPhotonsLite case
           if (fUseLitePhotons) {
@@ -262,7 +338,7 @@ namespace phot {
               for (int i = 0; i < ndetected_fast; ++i) {
                 // calculate the time at which each photon is seen
                 double dtime = edepi.StartT() + fScintTime->fastScintTime();
-                if (fIncludePropTime) dtime += transport_time[i];
+                if (!transport_time.empty()) dtime += transport_time[i];
                 int time(dtime > static_cast<double>(std::numeric_limits<int>::max()) ?
                            std::numeric_limits<int>::max() :
                            static_cast<int>(std::round(dtime)));
@@ -277,7 +353,7 @@ namespace phot {
               for (int i = 0; i < ndetected_slow; ++i) {
                 // calculate the time at which each photon is seen
                 double dtime = edepi.StartT() + fScintTime->slowScintTime();
-                if (fIncludePropTime) dtime += transport_time[ndetected_fast + i];
+                if (!transport_time.empty()) dtime += transport_time[ndetected_fast + i];
                 int time(dtime > static_cast<double>(std::numeric_limits<int>::max()) ?
                            std::numeric_limits<int>::max() :
                            static_cast<int>(std::round(dtime)));
@@ -309,7 +385,7 @@ namespace phot {
               for (int i = 0; i < ndetected_fast; ++i) {
                 // calculates the time at which the photon was produced
                 double dtime = edepi.StartT() + fScintTime->fastScintTime();
-                if (fIncludePropTime) dtime += transport_time[i];
+                if (!transport_time.empty()) dtime += transport_time[i];
                 photon.Time = dtime;
                 if (Reflected)
                   ref_photcol[channel].insert(ref_photcol[channel].end(), 1, photon);
@@ -320,7 +396,7 @@ namespace phot {
             if (ndetected_slow > 0 && fDoSlowComponent) {
               for (int i = 0; i < ndetected_slow; ++i) {
                 double dtime = edepi.StartT() + fScintTime->slowScintTime();
-                if (fIncludePropTime) dtime += transport_time[ndetected_fast + i];
+                if (!transport_time.empty()) dtime += transport_time[ndetected_fast + i];
                 photon.Time = dtime;
                 if (Reflected)
                   ref_photcol[channel].insert(ref_photcol[channel].end(), 1, photon);
@@ -331,6 +407,13 @@ namespace phot {
           }
         }
       }
+    }
+
+    if (fHasList) {
+      keepGroup(*phlit, [](auto const& p) { return p.OpChannel; });
+      keepGroup(*phlit_ref, [](auto const& p) { return p.OpChannel; });
+      keepGroup(*phot, [](auto const& p) { return p.fOpChannel; });
+      keepGroup(*phot_ref, [](auto const& p) { return p.fOpChannel; });
     }
 
     if (fUseLitePhotons) {
@@ -347,6 +430,30 @@ namespace phot {
     }
 
     return;
+  }
+
+  //......................................................................
+  double PDFastSimPVS::distanceToOpDet(geo::Point_t const& p, unsigned int channel) const
+  {
+    geo::OpDetGeo const& od = *fOpDets[channel];
+    if (auto const* box = dynamic_cast<TGeoBBox const*>(od.Shape())) {
+      auto const loc = od.toLocalCoords(p);
+      double const dx = std::max(0., std::abs(loc.X()) - box->GetDX());
+      double const dy = std::max(0., std::abs(loc.Y()) - box->GetDY());
+      double const dz = std::max(0., std::abs(loc.Z()) - box->GetDZ());
+      return std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    return (p - od.GetCenter()).R();
+  }
+
+  //......................................................................
+  template <typename Coll, typename ChannelOf>
+  void PDFastSimPVS::keepGroup(Coll& coll, ChannelOf channelOf) const
+  {
+    coll.erase(std::remove_if(coll.begin(),
+                              coll.end(),
+                              [&](auto const& p) { return !fInGroup[channelOf(p)]; }),
+               coll.end());
   }
 
   //......................................................................

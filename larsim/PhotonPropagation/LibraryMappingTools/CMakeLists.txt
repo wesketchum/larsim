@@ -34,6 +34,18 @@ cet_build_plugin(PhotonMappingXMirrorTransformations
   larsim::PhotonPropagation_LibraryMappingTools_PhotonMappingIdentityTransformations_tool
 )
 
+cet_build_plugin(PhotonMappingFoldedTransformations
+  lar::PhotonMappingTransformations
+  LIBRARIES PRIVATE
+  larcore::Geometry_Geometry_service
+  larcore::ServiceUtil
+  larcorealg::Geometry
+  larcoreobj::geo_vectors
+  messagefacility::MF_MessageLogger
+  fhiclcpp::fhiclcpp
+  canvas::canvas
+)
+
 install_headers()
 install_fhicl()
 install_source()

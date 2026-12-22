@@ -336,6 +336,16 @@ namespace phot {
      */
     virtual std::size_t libraryMappingSize(geo::Point_t const& location) const = 0;
 
+    /**
+     * @brief Library channels this mapping uses, in the order of its library indices.
+     * @return the list of channels of the library file; empty (the default): all of them
+     *
+     * A mapping that needs only some channels of the library file (for example for one group
+     * of optical detectors) returns them here; the library then reads only those, and its
+     * channel `i` is file channel `libraryChannelsNeeded()[i]`.
+     */
+    virtual std::vector<LibraryIndex_t> libraryChannelsNeeded() const { return {}; }
+
     /// @}
     // --- END Optical detector mapping interface ------------------------------
 

@@ -90,6 +90,9 @@ cet_build_plugin(PDFastSimPAR art::EDProducer
 
 cet_build_plugin(PDFastSimPVS art::EDProducer
   LIBRARIES PRIVATE
+  larcore::Geometry_Geometry_service
+  larcorealg::Geometry
+  ROOT::Geom
   larsim::PhotonPropagation_PhotonVisibilityService_service
   larsim::PhotonPropagation
   larsim::Simulation_LArG4Parameters_service

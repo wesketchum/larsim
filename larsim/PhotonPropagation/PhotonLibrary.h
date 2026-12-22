@@ -88,12 +88,23 @@ namespace phot {
                             bool storeReflected = false,
                             bool storeReflT0 = false,
                             size_t storeTiming = 0) const;
+    /**
+     * @brief Reads the library from `LibraryFile`.
+     * @param channels if not empty, only these library channels are read, and channel
+     *                 `channels[i]` of the file becomes channel `i` of the library
+     *
+     * With a channel list, only the entries of those channels are read: if the file has a
+     * `PhotonLibraryChannelIndex` tree (branches `OpChannel`, `FirstEntry`, `NEntries`: the
+     * entries of each channel are contiguous in `PhotonLibraryData`), only their entry ranges
+     * are visited; otherwise all entries are visited and the others skipped.
+     */
     void LoadLibraryFromFile(std::string LibraryFile,
                              size_t NVoxels,
                              bool storeReflected = false,
                              bool storeReflT0 = false,
                              size_t storeTiming = 0,
-                             int maxrange = 200);
+                             int maxrange = 200,
+                             std::vector<int> const& channels = {});
     void CreateEmptyLibrary(size_t NVoxels,
                             size_t NChannels,
                             bool storeReflected = false,
