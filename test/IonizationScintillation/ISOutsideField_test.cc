@@ -98,8 +98,9 @@ BOOST_AUTO_TEST_CASE(constant_mode)
 
 BOOST_AUTO_TEST_CASE(mode_names)
 {
-  BOOST_CHECK(ISOutsideField::parseMode("Zero") == ISOutsideField::Mode::Zero);
-  BOOST_CHECK(ISOutsideField::parseMode("Formula") == ISOutsideField::Mode::Formula);
-  BOOST_CHECK(ISOutsideField::parseMode("Constant") == ISOutsideField::Mode::Constant);
+  // double parentheses: Boost would otherwise try to print the enum class
+  BOOST_CHECK((ISOutsideField::parseMode("Zero") == ISOutsideField::Mode::Zero));
+  BOOST_CHECK((ISOutsideField::parseMode("Formula") == ISOutsideField::Mode::Formula));
+  BOOST_CHECK((ISOutsideField::parseMode("Constant") == ISOutsideField::Mode::Constant));
   BOOST_CHECK_THROW(ISOutsideField::parseMode("formula"), std::invalid_argument);
 }
