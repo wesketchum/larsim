@@ -63,7 +63,7 @@ namespace larg4 {
     geo::BoxBoundedGeo active{cryo.TPC(0).ActiveBoundingBox()};
     for (geo::TPCGeo const& tpc : cryo.IterateTPCs()) {
       active.ExtendToInclude(tpc.ActiveBoundingBox());
-      auto const axis = tpc.DriftAxisWithSign().axis;
+      auto const axis = tpc.DriftAxisWithSign().coordinate;
       DriftRange r{axis,
                    boxMin(tpc.ActiveBoundingBox(), axis),
                    boxMax(tpc.ActiveBoundingBox(), axis),
