@@ -28,7 +28,10 @@
  *
  * Configuration (all lengths in cm):
  *   Period, CellZ0, RotationZ, EndPeriods, EndShellZMin, LibraryZMin, RelativePeriods,
- *   ReferencePeriod, MatchTolerance (default 0.8), OpDetList (default: all).
+ *   ReferencePeriod, MatchTolerance (default 0.8), OpDetList (default: all),
+ *   DumpTablesTo (default empty: no dump): writes "<rotated> <k> <detector> <file channel>"
+ *   for every table, so that the library converter uses exactly this numbering.
+ * Detectors are ordered by their positions rounded to 1 cm.
  */
 
 #include "larcore/CoreUtils/ServiceUtil.h"
@@ -45,6 +48,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <string>
 #include <map>
 #include <numeric>
 #include <set>
@@ -142,9 +147,10 @@ namespace phot {
     std::vector<int> ref;
     for (size_t d = 0; d < fNOpDets; ++d)
       if (periodOf(fPos[d].Z()) == fRefPeriod) ref.push_back(d);
+    auto r1 = [](double v) { return std::lround(v); };
     std::sort(ref.begin(), ref.end(), [&](int a, int b) {
-      return std::make_tuple(fPos[a].X(), fPos[a].Y(), fPos[a].Z()) <
-             std::make_tuple(fPos[b].X(), fPos[b].Y(), fPos[b].Z());
+      return std::make_tuple(r1(fPos[a].X()), r1(fPos[a].Y()), r1(fPos[a].Z())) <
+             std::make_tuple(r1(fPos[b].X()), r1(fPos[b].Y()), r1(fPos[b].Z()));
     });
     int const S = ref.size();
     std::vector<int> slot(fNOpDets, -1);
@@ -163,8 +169,8 @@ namespace phot {
     for (size_t d = 0; d < fNOpDets; ++d)
       if (fPos[d].Z() < fCellZ0 + (fEndPeriods + fM) * fPeriod) endDets.push_back(d);
     std::sort(endDets.begin(), endDets.end(), [&](int a, int b) {
-      return std::make_tuple(fPos[a].Z(), fPos[a].X(), fPos[a].Y()) <
-             std::make_tuple(fPos[b].Z(), fPos[b].X(), fPos[b].Y());
+      return std::make_tuple(r1(fPos[a].Z()), r1(fPos[a].X()), r1(fPos[a].Y())) <
+             std::make_tuple(r1(fPos[b].Z()), r1(fPos[b].X()), r1(fPos[b].Y()));
     });
     std::vector<int> endIndex(fNOpDets, -1);
     for (size_t i = 0; i < endDets.size(); ++i)
@@ -219,6 +225,16 @@ namespace phot {
         t.toLib[d] = c;
         t.toOpDet[c] = d;
       }
+    }
+
+    if (auto const dump = p.get<std::string>("DumpTablesTo", ""); !dump.empty()) {
+      std::ofstream out(dump);
+      out << "# rotated k detector file_channel (k = -1: end periods and end shell)\n";
+      for (int rot = 0; rot < 2; ++rot)
+        for (int k = -1; k <= fMaxPeriod; ++k)
+          for (size_t d = 0; d < fNOpDets; ++d)
+            out << rot << ' ' << k << ' ' << d << ' ' << fTables[tableIndex(rot, k)].fileChannel[d]
+                << '\n';
     }
 
     int nSlotted = std::count_if(slot.begin(), slot.end(), [](int s) { return s >= 0; });

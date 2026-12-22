@@ -88,6 +88,15 @@ cet_build_plugin(PDFastSimPAR art::EDProducer
   CLHEP::Random
 )
 
+cet_build_plugin(PhotonVisibilityDump art::EDAnalyzer
+  LIBRARIES PRIVATE
+  larsim::PhotonPropagation_PhotonVisibilityService_service
+  larsim::PhotonPropagation
+  art::Framework_Principal
+  art::Framework_Services_Registry
+  fhiclcpp::fhiclcpp
+)
+
 cet_build_plugin(PDFastSimPVS art::EDProducer
   LIBRARIES PRIVATE
   larcore::Geometry_Geometry_service
