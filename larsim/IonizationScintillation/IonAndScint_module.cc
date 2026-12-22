@@ -31,6 +31,7 @@
 #include "larsim/IonizationScintillation/ISCalcCorrelated.h"
 #include "larsim/IonizationScintillation/ISCalcNESTLAr.h"
 #include "larsim/IonizationScintillation/ISCalcSeparate.h"
+#include "larsim/IonizationScintillation/ISOutsideField.h"
 
 #include "nurandom/RandomUtils/NuRandomService.h"
 
@@ -96,6 +97,8 @@ namespace larg4 {
     std::vector<string> instanceNames;
     bool fSavePriorSCE;
     std::unique_ptr<gap::IGapChargeTransport> fGapTool;
+    // optional field outside the active volume (Correlated only); Mode "Zero" is the default
+    ISOutsideField::Config fOutsideField;
   };
 
   //......................................................................
@@ -113,6 +116,12 @@ namespace larg4 {
     , fSavePriorSCE{pset.get<bool>("SavePriorSCE", false)}
     , fGapTool{make_gap_tool(pset.get<fhicl::ParameterSet>("ChargeTransport", {}))}
   {
+    if (auto const of = pset.get<fhicl::ParameterSet>("OutsideField", {}); !of.is_empty()) {
+      fOutsideField.mode = ISOutsideField::parseMode(of.get<std::string>("Mode", "Zero"));
+      fOutsideField.cageMargin = of.get<double>("CageMargin", 0.);
+      fOutsideField.constantField = of.get<double>("ConstantField", 1.);
+      fOutsideField.maxField = of.get<double>("MaxField", -1.);
+    }
     std::cout << "IonAndScint Module Construct" << std::endl;
     std::cout << "==== ParameterSet Keys for IonAndScint ====" << std::endl;
     for (const auto& name : pset.get_names()) {
@@ -151,7 +160,14 @@ namespace larg4 {
       fISAlg = std::make_unique<ISCalcSeparate>();
     else if (calcTag.label() == "Correlated") {
       auto const detProp = art::ServiceHandle<detinfo::DetectorPropertiesService>()->DataForJob();
-      fISAlg = std::make_unique<ISCalcCorrelated>(detProp, fEngine);
+      auto corr = std::make_unique<ISCalcCorrelated>(detProp, fEngine);
+      if (fOutsideField.mode != ISOutsideField::Mode::Zero) {
+        corr->SetOutsideField(fOutsideField);
+        std::cout << "IonAndScint: field outside the active volume, mode " << calcTag.label()
+                  << " Correlated, margin " << fOutsideField.cageMargin << " cm, cap "
+                  << fOutsideField.maxField << " kV/cm" << std::endl;
+      }
+      fISAlg = std::move(corr);
     }
     else if (calcTag.label() == "NEST")
       fISAlg = std::make_unique<ISCalcNESTLAr>(fEngine);

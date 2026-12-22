@@ -19,6 +19,7 @@
 #include "CLHEP/Random/RandBinomial.h"
 #include "larcorealg/Geometry/GeometryCore.h"
 #include "larsim/IonizationScintillation/ISCalc.h"
+#include "larsim/IonizationScintillation/ISOutsideField.h"
 #include "larsim/IonizationScintillation/ISTPC.h"
 
 namespace spacecharge {
@@ -44,12 +45,18 @@ namespace larg4 {
 
     void SetGapAware(bool v) { fUseGapAwareField = v; }
     void SetMaxGap(double max_gap) { fMaxGap = max_gap; }
+    /// Field outside the active volume (default: zero, as before); see ISOutsideField.h.
+    void SetOutsideField(ISOutsideField::Config const& config)
+    {
+      fOutside = ISOutsideField::fromGeometry(config, *fGeometry);
+    }
 
   private:
     geo::TPCID FindTPCForGap(geo::Point_t const& p) const;
     geo::TPCID TPCIDAtPosition(geo::Point_t const& point) const;
     const geo::GeometryCore* fGeometry;
     ISTPC fISTPC;
+    ISOutsideField fOutside;
     const spacecharge::SpaceCharge* fSCE;
     CLHEP::RandBinomial fBinomialGen;
     bool fUseGapAwareField;

@@ -27,6 +27,7 @@
 #include "messagefacility/MessageLogger/MessageLogger.h"
 
 #include <iostream>
+#include <limits>
 
 namespace larg4 {
   //----------------------------------------------------------------------------
@@ -170,8 +171,9 @@ namespace larg4 {
   //----------------------------------------------------------------------------
   double ISCalcCorrelated::EFieldAtStep(double efield, sim::SimEnergyDeposit const& edep)
   {
-    // electric field outside active volume set to zero
-    if (!fISTPC.isScintInActiveVolume(edep.MidPoint()) && !fUseGapAwareField) return 0.;
+    // electric field outside active volume: zero, unless an outside field is configured
+    if (!fISTPC.isScintInActiveVolume(edep.MidPoint()) && !fUseGapAwareField)
+      return fOutside.Field(efield, edep.MidPoint());
 
     geo::Vector_t elecvec{};
 
@@ -225,8 +227,10 @@ namespace larg4 {
   double ISCalcCorrelated::AngleToEFieldAtStep(double efield, sim::SimEnergyDeposit const& edep)
   {
 
-    // electric field outside active volume set to zero
-    if (!fISTPC.isScintInActiveVolume(edep.MidPoint()) && !fUseGapAwareField) return 0.;
+    // electric field outside active volume: no angle to a drift direction (NaN makes the
+    // caller use the plain modified box); 0 when no outside field is configured, as before
+    if (!fISTPC.isScintInActiveVolume(edep.MidPoint()) && !fUseGapAwareField)
+      return fOutside.enabled() ? std::numeric_limits<double>::quiet_NaN() : 0.;
 
     geo::Vector_t stepvec = edep.Start() - edep.End();
     geo::Vector_t elecvec{};
