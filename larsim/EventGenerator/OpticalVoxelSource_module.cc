@@ -25,7 +25,8 @@
 // which the grid jobscript sets as the subrun (source.firstSubRun):
 //     block = BlockMap[subrun - FirstCounter]   if BlockMap is given,
 //     block = subrun - FirstCounter             otherwise.
-// The job's k-th event (k from 0) is library event block * EventsPerJob + k. A job past the end of the
+// The job's k-th event (k from 0) is library event FirstEvent + block * EventsPerJob + k (FirstEvent, default 0,
+// lets a workflow take one family of the list with its own EventsPerJob). A job past the end of the
 // list stops with an exception.
 ////////////////////////////////////////////////////////////////////////
 
@@ -62,6 +63,7 @@ namespace evgen {
     bool fJobMode = false;
     unsigned long fEventsPerJob = 0;
     long fFirstCounter = 1;
+    unsigned long fFirstEvent = 0;
     std::vector<long> fBlockMap;
     std::vector<long> fRunFirst, fRunLast;
     std::vector<unsigned long> fRunEventsPerVoxel, fRunStartEvent; // start: library event of the run's first voxel
@@ -101,6 +103,7 @@ namespace evgen {
       fJobMode = true;
       fEventsPerJob = p.get<unsigned long>("EventsPerJob");
       fFirstCounter = p.get<long>("FirstCounter", 1);
+      fFirstEvent = p.get<unsigned long>("FirstEvent", 0);
       fBlockMap = p.get<std::vector<long>>("BlockMap", {});
       if (fEventsPerJob == 0) throw cet::exception("OpticalVoxelSource") << "EventsPerJob 0\n";
       unsigned long ev = 0;
@@ -153,7 +156,8 @@ namespace evgen {
         block = fBlockMap[key];
       }
       if (block < 0) throw cet::exception("OpticalVoxelSource") << "negative block\n";
-      unsigned long const g = static_cast<unsigned long>(block) * fEventsPerJob + fEventCount++;
+      unsigned long const g =
+        fFirstEvent + static_cast<unsigned long>(block) * fEventsPerJob + fEventCount++;
       if (g >= fTotalEvents)
         throw cet::exception("OpticalVoxelSource")
           << "library event " << g << " (block " << block << ") is beyond the list (" << fTotalEvents
