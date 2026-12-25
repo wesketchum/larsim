@@ -43,6 +43,7 @@
 #include "TTree.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <map>
@@ -76,6 +77,7 @@ namespace phot {
 
     std::map<std::pair<int, int>, Entry> fEntries;
     std::map<int, double> fGenerated;
+    std::map<int, std::array<double, 6>> fBoxes; // box the photons of the voxel were generated in (cm)
     std::vector<double> fGrid; // box of the last voxel seen, for the metadata
     unsigned long fEvents = 0;
 
@@ -118,6 +120,7 @@ namespace phot {
     int const voxel = static_cast<int>(s[0]);
     fGenerated[voxel] += s[1];
     fGrid.assign(s.begin() + 2, s.begin() + 8);
+    std::copy(s.begin() + 2, s.begin() + 8, fBoxes[voxel].begin());
     ++fEvents;
     geo::Point_t const centre{0.5 * (s[2] + s[3]), 0.5 * (s[4] + s[5]), 0.5 * (s[6] + s[7])};
 
@@ -180,9 +183,12 @@ namespace phot {
     TTree* tv = tfs->make<TTree>("PhotonLibraryVoxels", "photons generated per voxel");
     tv->Branch("Voxel", &voxel, "Voxel/I");
     tv->Branch("NGenerated", &ngen, "NGenerated/D");
+    double box[6] = {0, 0, 0, 0, 0, 0};
+    tv->Branch("Box", box, "Box[6]/D"); // xmin xmax ymin ymax zmin zmax of the generation box (x cut to the liquid)
     for (auto const& [v, n] : fGenerated) {
       voxel = v;
       ngen = n;
+      std::copy(fBoxes[v].begin(), fBoxes[v].end(), box);
       tv->Fill();
     }
 
