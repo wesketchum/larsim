@@ -36,6 +36,15 @@
  *   DumpTablesTo (default empty: no dump): writes "<rotated> <k> <detector> <file channel>"
  *   for every table, so that the library converter uses exactly this numbering.
  * Detectors are ordered by their positions rounded to 1 cm.
+ *
+ * Split columns (ColumnSplits, default none): a grid column that holds two separate volumes (the
+ * two sides of an opaque anode plate, the two halves of the cathode) keeps one of them and the
+ * library stores the other in extra columns beyond the detector (x up to the library's MaxX).
+ * Each rule is a table { XMin XMax YMin YMax ZLibMax Split LowShift HighShift }: a library-space
+ * position with XMin <= x < XMax, YMin <= y < YMax and z_lib < ZLibMax is moved in x by LowShift
+ * if x < Split, by HighShift otherwise. A shift is a whole number of columns, so the position
+ * keeps its place within the voxel. These virtual positions only make sense voxel by voxel: the
+ * photon visibility service must not interpolate (Interpolate: false, its default).
  */
 
 #include "larcore/CoreUtils/ServiceUtil.h"
@@ -100,7 +109,12 @@ namespace phot {
       LibraryIndexToOpDetMap toOpDet;
     };
 
+    struct ColumnSplit {
+      double xMin, xMax, yMin, yMax, zLibMax, split, lowShift, highShift;
+    };
+
     double fPeriod, fCellZ0, fRotationZ, fEndShellZMin, fLibraryZMin, fTolerance;
+    std::vector<ColumnSplit> fSplits;
     int fEndPeriods, fM, fRefPeriod;
     size_t fNOpDets = 0;
     int fMaxPeriod = 0;
@@ -136,6 +150,22 @@ namespace phot {
     for (size_t d = 0; d < fNOpDets; ++d)
       fPos.push_back(cryo.OpDet(d).GetCenter());
     fMaxPeriod = periodOf(fRotationZ / 2) + 1;
+
+    for (auto const& s : p.get<std::vector<fhicl::ParameterSet>>("ColumnSplits", {})) {
+      ColumnSplit const c{s.get<double>("XMin"),
+                          s.get<double>("XMax"),
+                          s.get<double>("YMin"),
+                          s.get<double>("YMax"),
+                          s.get<double>("ZLibMax"),
+                          s.get<double>("Split"),
+                          s.get<double>("LowShift"),
+                          s.get<double>("HighShift")};
+      if (!(c.xMin < c.xMax && c.yMin < c.yMax && c.xMin <= c.split && c.split <= c.xMax))
+        throw art::Exception(art::errors::Configuration)
+          << "PhotonMappingFoldedTransformations: ColumnSplits entry with XMin " << c.xMin
+          << ", XMax " << c.xMax << ", Split " << c.split << " is not consistent.\n";
+      fSplits.push_back(c);
+    }
 
     // rotation partners
     for (size_t d = 0; d < fNOpDets; ++d) {
@@ -287,7 +317,14 @@ namespace phot {
       zlib = fLibraryZMin + fPeriod + dz;
     else // interior cell, by translation
       zlib = fLibraryZMin + (dz - std::floor(dz / fPeriod) * fPeriod);
-    return {p.X(), p.Y(), zlib};
+    double x = p.X();
+    for (auto const& s : fSplits) {
+      if (x >= s.xMin && x < s.xMax && p.Y() >= s.yMin && p.Y() < s.yMax && zlib < s.zLibMax) {
+        x += (x < s.split) ? s.lowShift : s.highShift;
+        break;
+      }
+    }
+    return {x, p.Y(), zlib};
   }
 
 } // namespace phot
