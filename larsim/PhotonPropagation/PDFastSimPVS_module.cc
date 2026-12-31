@@ -164,6 +164,11 @@ namespace phot {
       for (unsigned int i = 0; i < fNOpChannels; ++i)
         fOpDets.push_back(&cryo.OpDet(i));
     }
+    else if (!fIncludePropTime && fPVS->IncludeParPropTime()) {
+      throw art::Exception(art::errors::Configuration)
+        << "The photon library has timing parameters, but neither TimeFromLibrary nor "
+           "IncludePropTime is true: the photons would have no propagation time.\n";
+    }
     auto const list = pset.get<std::vector<unsigned int>>("OpDetList", {});
     fHasList = !list.empty();
     fInGroup.assign(fNOpChannels, !fHasList);
