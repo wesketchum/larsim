@@ -97,7 +97,7 @@ namespace phot {
      * `PhotonLibraryChannelIndex` tree (branches `OpChannel`, `FirstEntry`, `NEntries`: the
      * entries of each channel are contiguous in `PhotonLibraryData`), only their entry ranges
      * are visited; otherwise all entries are visited and the others skipped.
-     * With an index, a listed channel that has no entries in it is an error (`cet::exception`).
+     * A listed channel without any entry in the file is an error (`cet::exception`).
      */
     void LoadLibraryFromFile(std::string LibraryFile,
                              size_t NVoxels,

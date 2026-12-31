@@ -340,22 +340,15 @@ namespace phot {
       chIndex->SetBranchAddress("OpChannel", &ch);
       chIndex->SetBranchAddress("FirstEntry", &first);
       chIndex->SetBranchAddress("NEntries", &n);
-      size_t nFound = 0;
       for (Long64_t k = 0; k < chIndex->GetEntries(); ++k) {
         chIndex->GetEntry(k);
-        if ((ch >= 0) && (size_t(ch) < compactIdx.size()) && (compactIdx[ch] >= 0) && (n > 0)) {
+        if ((ch >= 0) && (size_t(ch) < compactIdx.size()) && (compactIdx[ch] >= 0) && (n > 0))
           ranges.emplace_back(first, first + n);
-          ++nFound;
-        }
       }
-      // a file without some of the channels (e.g. made for other detectors) would leave them dark
-      if (nFound != channels.size())
-        throw cet::exception("PhotonLibrary")
-          << LibraryFile << " has entries for only " << nFound << " of the " << channels.size()
-          << " channels requested.\n";
       std::sort(ranges.begin(), ranges.end());
     }
     size_t nRead = 0;
+    std::vector<bool> filled(channels.size(), false); // listed channels with at least one entry
 
     for (auto const& [firstEntry, endEntry] : ranges)
     for (Long64_t i = firstEntry; i != endEntry; ++i) {
@@ -367,6 +360,7 @@ namespace phot {
             (compactIdx[OpChannel] < 0))
           continue;
         OpChannel = compactIdx[OpChannel];
+        filled[OpChannel] = true;
       }
 
       if ((Voxel < 0) || (size_t(Voxel) >= fNVoxels) || (OpChannel < 0) ||
@@ -386,6 +380,13 @@ namespace phot {
       for (size_t k = 0; k < fTimingParNParameters; ++k)
         uncheckedAccessTimingPar(Voxel, OpChannel, k) = timing_par[k];
     } // for entries
+
+    // a file without some of the channels (e.g. made for other detectors) would leave them dark
+    size_t const nFilled = std::count(filled.begin(), filled.end(), true);
+    if (nFilled != channels.size())
+      throw cet::exception("PhotonLibrary")
+        << LibraryFile << " has entries for only " << nFilled << " of the " << channels.size()
+        << " channels requested.\n";
 
     LoadMetadata(*pSrcDir);
     {
