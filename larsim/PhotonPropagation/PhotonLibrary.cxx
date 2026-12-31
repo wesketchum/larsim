@@ -340,11 +340,19 @@ namespace phot {
       chIndex->SetBranchAddress("OpChannel", &ch);
       chIndex->SetBranchAddress("FirstEntry", &first);
       chIndex->SetBranchAddress("NEntries", &n);
+      size_t nFound = 0;
       for (Long64_t k = 0; k < chIndex->GetEntries(); ++k) {
         chIndex->GetEntry(k);
-        if ((ch >= 0) && (size_t(ch) < compactIdx.size()) && (compactIdx[ch] >= 0) && (n > 0))
+        if ((ch >= 0) && (size_t(ch) < compactIdx.size()) && (compactIdx[ch] >= 0) && (n > 0)) {
           ranges.emplace_back(first, first + n);
+          ++nFound;
+        }
       }
+      // a file without some of the channels (e.g. made for other detectors) would leave them dark
+      if (nFound != channels.size())
+        throw cet::exception("PhotonLibrary")
+          << LibraryFile << " has entries for only " << nFound << " of the " << channels.size()
+          << " channels requested.\n";
       std::sort(ranges.begin(), ranges.end());
     }
     size_t nRead = 0;
